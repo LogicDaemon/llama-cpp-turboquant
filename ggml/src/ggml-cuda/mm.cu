@@ -10,6 +10,7 @@
 #include "mmvf.cuh"
 #include "mmvq.cuh"
 #include "mm-small-k.cuh"
+#include "mmvq-tq.cuh"
 
 #include <cctype>
 #include <cstring>
@@ -493,6 +494,24 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_vec_f(ctx, src1, src0, nullptr, &dst_vec);
         return false;
     }
+    // TQ types use their own kernels rather than MMVQ/MMQ.
+    if (src0->type == GGML_TYPE_TQ4_1S || src0->type == GGML_TYPE_TQ3_1S) {
+        if (src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
+            return ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+        }
+        if (src1->ne[1] <= MMVQ_MAX_BATCH_SIZE) {
+            // Fused TQ weight mul_mat with pre-rotated activations via warp shuffle WHT
+            // Handles ne[1]=1 (decode) and ne[1]<=8 (multi-token / speculative decoding)
+            ggml_cuda_mul_mat_tq(ctx, src0, src1, dst);
+        } else if (src0->type == GGML_TYPE_TQ4_1S) {
+            // Large prefill: runtime TQ4_1S -> q8_0 scratch conversion + cuBLAS
+            // Gets tensor core throughput without permanent 1.7x VRAM cost
+            ggml_cuda_mul_mat_tq4_1s_cublas(ctx, src0, src1, dst);
+        } else {
+            return ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+        }
+        return false;
+    }
     if (src1->type == GGML_TYPE_F32 && ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, ne11, /*mul_mat_id =*/ false)) {
         if (dst->type != GGML_TYPE_F32) {
             // MMF writes only F32
@@ -533,6 +552,13 @@ bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int cc) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
+
+    // TQ types are explicitly excluded from the MMVQ/MMQ branches in ggml_cuda_mul_mat_id and therefore
+    // always reach its synchronized dequant-to-f16 cuBLAS fallback. Keep this explicit here so future
+    // upstream changes to kernel-selection predicates cannot accidentally make TQ CUDA-graph eligible.
+    if (src0->type == GGML_TYPE_TQ4_1S || src0->type == GGML_TYPE_TQ3_1S) {
+        return true;
+    }
 
     if ((src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_BF16) || (dst->type != GGML_TYPE_F32 && dst->type != GGML_TYPE_BF16)) {
         return true;
@@ -588,7 +614,9 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     }
 
     // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
-    if ((src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16) && (dst->type == GGML_TYPE_F32 || dst->type == GGML_TYPE_BF16)) {
+    // TQ weight types use dequant-to-f16 cuBLAS path only (no mmvq/mmq kernels)
+    const bool is_tq_weight_id = (src0->type == GGML_TYPE_TQ4_1S || src0->type == GGML_TYPE_TQ3_1S);
+    if (!is_tq_weight_id && (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16) && (dst->type == GGML_TYPE_F32 || dst->type == GGML_TYPE_BF16)) {
         // up to 24 tokens few-row MMQ is faster than MMQ, on DGX Spark also faster than MMVQ
         const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, ids, dst, cc);
 

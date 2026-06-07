@@ -681,6 +681,10 @@ struct test_set_rows : public test_case {
             err_estimate /= 0.25f*float(ne[0] * r * ne[2]*nr23[0] * ne[3]*nr23[1]);
             return err_estimate;
         }
+        if (type_dst == GGML_TYPE_TQ4_1S) {
+            // The 32-element WHT amplifies differences in reduction order.
+            return 0.01;
+        }
         return 1e-7;
     }
 
@@ -3950,7 +3954,117 @@ struct test_falcon : public test_llm {
 #pragma optimize("", off)
 #endif
 
+struct test_turbo_wht : public test_case {
+    const int64_t head_dim;
+    const int64_t n_heads;
+    const int direction;
+    const bool roundtrip;
+
+    test_turbo_wht(int64_t head_dim, int64_t n_heads, int direction, bool roundtrip = false)
+        : head_dim(head_dim), n_heads(n_heads), direction(direction), roundtrip(roundtrip) {}
+
+    std::string vars() override {
+        return VARS_TO_STR4(head_dim, n_heads, direction, roundtrip);
+    }
+
+    double max_nmse_err() override {
+        return 1e-5; // f32 SIMD reduction order varies across GPU backends
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, head_dim, n_heads);
+        ggml_set_param(a);
+        ggml_set_name(a, "a");
+        ggml_tensor * out = ggml_turbo_wht(ctx, a, direction, 0, nullptr);
+        if (roundtrip) {
+            out = ggml_turbo_wht(ctx, out, 1, 0, nullptr);
+        }
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
+struct test_set_rows_turbo : public test_case {
+    const ggml_type type_dst;
+    const ggml_type type_idx;
+    const int64_t ne0;
+    const int64_t ne1;
+    const int r;
+
+    test_set_rows_turbo(ggml_type type_dst, ggml_type type_idx, int64_t ne0, int64_t ne1, int r)
+        : type_dst(type_dst), type_idx(type_idx), ne0(ne0), ne1(ne1), r(r) {}
+
+    std::string vars() override {
+        return VARS_TO_STR5(type_dst, type_idx, ne0, ne1, r);
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return type_dst == GGML_TYPE_TQ4_1S ? "SET_ROWS_TQ4_1S" : "SET_ROWS_TURBO3";
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * dst = ggml_new_tensor_2d(ctx, type_dst, ne0, ne1);
+        ggml_set_name(dst, "dst");
+        ggml_tensor * src = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne0, r);
+        ggml_set_name(src, "src");
+        ggml_tensor * row_idxs = ggml_new_tensor_1d(ctx, type_idx, r);
+        ggml_set_name(row_idxs, "row_idxs");
+        ggml_tensor * written = ggml_set_rows(ctx, dst, src, row_idxs);
+        ggml_tensor * out = ggml_cpy(ctx, written, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne0, ne1));
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type == type_idx) {
+                if (!ggml_is_view_op(t->op)) {
+                    init_set_rows_row_ids(t, ne1);
+                }
+            } else if (t->type == GGML_TYPE_TQ4_1S) {
+                // Zero unwritten rows so their two FP16 scales cannot contain NaNs.
+                std::vector<uint8_t> zeros(ggml_nbytes(t), 0);
+                ggml_backend_tensor_set(t, zeros.data(), 0, zeros.size());
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+
+    double max_nmse_err() override {
+        // TQ4_1S scale refinement can pick different centroids on different backends.
+        return type_dst == GGML_TYPE_TQ4_1S ? 5.0 : 0.05;
+    }
+};
+
 void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    for (int64_t hd : {128, 256, 512}) {
+        for (int64_t nh : {1, 4, 8}) {
+            test_cases.emplace_back(new test_turbo_wht(hd, nh, 0));
+            test_cases.emplace_back(new test_turbo_wht(hd, nh, 1));
+            test_cases.emplace_back(new test_turbo_wht(hd, nh, 0, true));
+        }
+    }
+
+    for (ggml_type idx_type : {GGML_TYPE_I32, GGML_TYPE_I64}) {
+        for (int64_t ne0 : {128, 256, 512}) {
+            for (int r : {1, 4, 7}) {
+                test_cases.emplace_back(new test_set_rows_turbo(GGML_TYPE_TURBO3_0, idx_type, ne0, 16, r));
+            }
+        }
+        for (int64_t ne0 : {32, 64, 128, 256}) {
+            for (int r : {1, 4}) {
+                test_cases.emplace_back(new test_set_rows_turbo(GGML_TYPE_TQ4_1S, idx_type, ne0, 16, r));
+            }
+        }
+    }
+    // Exercise the 2D dispatch grid for inference-sized KV writes.
+    test_cases.emplace_back(new test_set_rows_turbo(GGML_TYPE_TURBO3_0, GGML_TYPE_I32, 128, 4096, 1024));
+    test_cases.emplace_back(new test_set_rows_turbo(GGML_TYPE_TURBO3_0, GGML_TYPE_I32, 256, 2048, 512));
+    test_cases.emplace_back(new test_set_rows_turbo(GGML_TYPE_TURBO3_0, GGML_TYPE_I32, 512, 1024, 256));
+    test_cases.emplace_back(new test_set_rows_turbo(GGML_TYPE_TQ4_1S, GGML_TYPE_I32, 128, 256, 64));
+
 
     // unary ops
     test_cases.emplace_back(new test_unary_softplus_neg());

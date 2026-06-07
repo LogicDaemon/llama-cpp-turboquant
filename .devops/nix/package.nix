@@ -16,6 +16,7 @@
   rocmPackages,
   vulkan-headers,
   vulkan-loader,
+  spirv-headers,
   openssl,
   fetchurl,
   python3,

@@ -8,6 +8,7 @@
 #include "convert.cuh"
 #include "cp-async.cuh"
 #include "mma.cuh"
+#include "turbo-quant.cuh"
 
 #include <cstdint>
 

@@ -13,7 +13,8 @@
 	import { ICON_CLASS_DEFAULT } from '#lib/constants/index.ts';
 	import { ConversationSelectionMode, DataExportScope } from '#lib/enums/index.ts';
 	import { ConversationTransferService } from '#lib/services/index.ts';
-	import { conversationsStore, settingsStore } from '#lib/stores/index.ts';
+	import { exportSettings } from '#lib/services/settings-transfer.service.ts';
+	import { conversationsStore } from '#lib/stores/index.ts';
 	import { createMessageCountMap } from '#lib/utils/index.ts';
 	import { fade } from 'svelte/transition';
 	import { toast } from 'svelte-sonner';
@@ -77,7 +78,7 @@
 		try {
 			if (exportScope === DataExportScope.SETTINGS) {
 				ConversationTransferService.downloadSettingsFile(
-					settingsStore.exportSettings(includeSensitiveData)
+					exportSettings(includeSensitiveData)
 				);
 				toast.success('Settings exported');
 			} else if (exportScope === DataExportScope.ALL) {
@@ -87,7 +88,7 @@
 
 				ConversationTransferService.downloadConversationsArchive(
 					data,
-					settingsStore.exportSettings(includeSensitiveData)
+					exportSettings(includeSensitiveData)
 				);
 				toast.success(
 					`Exported ${data.length} conversation${data.length === 1 ? '' : 's'} and settings`

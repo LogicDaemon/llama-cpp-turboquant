@@ -15,6 +15,7 @@ import { setDropImportContext } from '#lib/contexts/index.ts';
 import { FileExtensionText } from '#lib/enums/index.ts';
 import { ConversationTransferService } from '#lib/services/conversation-transfer.service.ts';
 import { RouterService } from '#lib/services/router.service.ts';
+import { importSettings } from '#lib/services/settings-transfer.service.ts';
 import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
 import { groupsStore } from '#lib/stores/groups.svelte.ts';
 import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
@@ -254,7 +255,7 @@ export function useDropImport() {
 		const data = $state.snapshot(ui.settingsData) as SettingsExportType;
 
 		try {
-			settingsStore.importSettings(data);
+			importSettings(data);
 			closeSettingsPreview();
 			toast.success('Settings imported successfully');
 		} catch (err) {

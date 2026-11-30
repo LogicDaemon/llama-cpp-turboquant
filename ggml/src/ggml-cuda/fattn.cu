@@ -572,9 +572,9 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
             // Cap at ncols1=2 (ncols=32): Q=32*324*4=41KB + KV≈37KB = ~78KB total.
             GGML_ASSERT(V->ne[0] == 512);
             if (Q->ne[1] <= 1) {
-                ggml_cuda_flash_attn_ext_mma_f16_case<640, 512, 1, 16>(ctx, dst);
+                ggml_cuda_flash_attn_ext_mma_f16_case<640, 512, 1, 16, type_K, type_V>(ctx, dst);
             } else {
-                ggml_cuda_flash_attn_ext_mma_f16_case<640, 512, 2, 16>(ctx, dst);
+                ggml_cuda_flash_attn_ext_mma_f16_case<640, 512, 2, 16, type_K, type_V>(ctx, dst);
             }
         } break;
         default:

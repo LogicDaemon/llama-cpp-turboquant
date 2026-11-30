@@ -143,5 +143,8 @@ function(ggml_cuda_fattn_instances DIR OUT_SRCS)
         list(APPEND SRCS ${MMA_SRCS})
     endforeach()
 
+    file(GLOB TURBO_MMA_SRCS "${DIR}/template-instances/fattn-mma-turbo-instance-*.cu")
+    list(APPEND SRCS ${TURBO_MMA_SRCS})
+
     set(${OUT_SRCS} ${SRCS} PARENT_SCOPE)
 endfunction()
